@@ -627,14 +627,14 @@ def make_zip_from_rects(doc, rects, zoom, zip_base_name, unify_width_right=True)
 # =========================================================
 # 메인 UI 구조
 # =========================================================
-tab1, tab2, tab4 = st.tabs(["📝 오답노트 생성기", "✂️ 문제캡처 ZIP생성기", "📈 개인 성적표(단원/난이도)"])
+tab2, tab1, tab4 = st.tabs(["1. ✂️ 문제캡처 ZIP생성기", "2. 📝 오답노트 생성기", "3. 📈 개인 성적표(단원/난이도)"])
 
 
 # ---------------------------------------------------------
 # [Tab 1] 오답노트 생성기
 # ---------------------------------------------------------
 with tab1:
-    st.header("📝 SAT 오답노트 생성기")
+    st.header("2. 📝 SAT 오답노트 생성기")
 
     if 'generated_files' not in st.session_state:
         st.session_state.generated_files = []
@@ -866,7 +866,7 @@ with tab1:
 # [Tab 2] PDF 문제 자르기 (✅ 원본 그대로)
 # ---------------------------------------------------------
 with tab2:
-    st.header("✂️ 문제캡처 ZIP생성기")
+    st.header("1. ✂️ 문제캡처 ZIP생성기")
     st.info("SAT Mock PDF를 업로드하면 문제 번호를 인식하여 개별 이미지(PNG)로 자르고 오답노트 생성기에 연동가능한 양식의 ZIP파일로 정리해줍니다")
 
     pdf_file = st.file_uploader("PDF 파일 업로드", type=["pdf"], key="t2_pdf")
@@ -920,7 +920,7 @@ with tab2:
 # [Tab 4] 개인 성적표(단원/난이도)  ✅ Tab3는 건드리지 않고 Tab4만 추가
 # ---------------------------------------------------------
 with tab4:
-    st.header("📈 개인 성적표(단원/난이도)")
+    st.header("3. 📈 개인 성적표(단원/난이도)")
     st.info("Tab3 성적표 + (Mock데이터.xlsx의 '단원', '난이도' 컬럼) → 문항표에 난이도/단원 추가 + 하단 Topic 막대그래프 + Difficulty Accuracy")
 
     # ---- 업로드/UI (Tab3와 키 충돌 방지: t4_ prefix) ----
