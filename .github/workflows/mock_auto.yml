@@ -1,0 +1,30 @@
+name: MOCK 오답노트·성적표 자동 생성
+
+# 구글 시트의 [MOCK 자동화 > 실행] 버튼이 이 작업을 시작시킵니다.
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "작업 번호 (시트 버튼이 자동으로 넣습니다)"
+        required: true
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: 패키지 설치
+        run: |
+          pip install -r requirements.txt
+          pip install requests
+      - name: 오답노트·성적표 생성 후 Drive로 전송
+        env:
+          WEBAPP_URL: ${{ secrets.WEBAPP_URL }}
+          WEBAPP_TOKEN: ${{ secrets.WEBAPP_TOKEN }}
+          JOB_ID: ${{ inputs.job_id }}
+        run: python auto_generate.py
