@@ -704,9 +704,19 @@ with tab_merged:
                            file_name="Mock결과_양식.xlsx", key="m_example")
 
     st.subheader("📄 제목")
+    TITLE_FORMS_M = ["26 겨울 MATH S1 만점반 MOCK1", "26 6월대비 문풀반 MATH MOCK1"]
+
+    def _apply_title_form_m():
+        # 양식을 고르면 아래 제목 칸을 그 양식으로 채운다 (그 뒤에 직접 수정 가능)
+        st.session_state["m_doc_title_input"] = st.session_state["m_title_form"]
+
+    if "m_doc_title_input" not in st.session_state:
+        st.session_state["m_doc_title_input"] = TITLE_FORMS_M[0]
+    st.radio("오답노트 제목 양식 선택", TITLE_FORMS_M, key="m_title_form",
+             horizontal=True, on_change=_apply_title_form_m)
     doc_title = st.text_input(
-        "오답노트 문서 제목 (예: 26 여름 MATH [3]5일완성반 MOCK1, 26 6월대비 문풀반 MATH Mock1)",
-        value="26 여름 MATH [3]5일완성반 MOCK1", key="m_doc_title_input")
+        "오답노트 문서 제목 (양식을 고른 뒤 반·회차에 맞게 수정하세요)",
+        key="m_doc_title_input")
     mc1, mc2 = st.columns([1, 1])
     with mc1:
         report_title4 = st.text_input("성적표 리포트 제목", value="SAT Math Report", key="m_title")
