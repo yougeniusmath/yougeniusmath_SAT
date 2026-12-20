@@ -627,240 +627,7 @@ def make_zip_from_rects(doc, rects, zoom, zip_base_name, unify_width_right=True)
 # =========================================================
 # 메인 UI 구조
 # =========================================================
-tab2, tab1, tab4 = st.tabs(["1. ✂️ 문제캡처 ZIP생성기", "2. 📝 오답노트 생성기", "3. 📈 개인 성적표(단원/난이도)"])
-
-
-# ---------------------------------------------------------
-# [Tab 1] 오답노트 생성기
-# ---------------------------------------------------------
-with tab1:
-    st.header("2. 📝 SAT 오답노트 생성기")
-
-    if 'generated_files' not in st.session_state:
-        st.session_state.generated_files = []
-    if 'zip_buffer' not in st.session_state:
-        st.session_state.zip_buffer = None
-    if 'skipped_details' not in st.session_state:
-        st.session_state.skipped_details = {}
-
-    st.markdown("---")
-    st.subheader("📊 예시 엑셀 양식")
-
-    with st.expander("예시 엑셀파일 미리보기 (클릭하여 열기)"):
-        st.dataframe(example_input_df(), width="stretch")
-
-    example = get_example_excel()
-    st.download_button(
-        "📥 예시 엑셀파일 다운로드 (.xlsx)",
-        example,
-        file_name="Mock결과_양식.xlsx"
-    )
-
-    st.markdown("---")
-    st.header("📄 문서 제목 입력")
-    doc_title = st.text_input(
-        "문서 제목 (예: 26 여름 MATH [3]5일완성반 MOCK1, 26 6월대비 문풀반 MATH Mock1)",
-        value="26 여름 MATH [3]5일완성반 MOCK1",
-        key="t1_title"
-    )
-
-    st.header("📦 파일 업로드")
-
-    st.markdown("#### 문제 이미지 ZIP 파일")
-    img_zip = st.file_uploader("m1, m2 폴더가 들어있는 ZIP 파일", type="zip", key="t1_zip")
-
-    st.markdown("#### 오답 현황 엑셀 파일")
-    excel_file = st.file_uploader("학생들의 결과 데이터가 담긴 엑셀 파일", type="xlsx", key="t1_excel")
-
-    if st.button("🚀 오답노트 생성 시작", type="primary", key="t1_btn"):
-        if not img_zip or not excel_file:
-            st.warning("⚠️ 이미지 ZIP 파일과 엑셀 파일을 모두 업로드해주세요.")
-        else:
-            try:
-                m1_imgs, m2_imgs = extract_zip_to_dict(img_zip)
-
-                excel_bytes = excel_file.getvalue() if hasattr(excel_file, "getvalue") else excel_file.read()
-                raw = pd.read_excel(io.BytesIO(excel_bytes), header=1)
-                df = normalize_columns(raw)
-
-                # 'Wrong Answers' 시트가 있으면 학생 답 lookup 생성 (없으면 빈 dict → 캡션 생략)
-                ans_lookup = load_wrong_answers(excel_bytes)
-
-                required = {"이름", "Module1", "Module2"}
-                missing = required - set(df.columns)
-
-                if missing:
-                    st.error(
-                        f"필수 컬럼 누락: {missing}\n\n"
-                        f"현재 인식된 컬럼: {list(df.columns)}\n\n"
-                        f"엑셀 헤더는 반드시 다음 중 하나로 입력해주세요:\n"
-                        f"- 학생 이름\n"
-                        f"- [M1] 틀린 문제\n"
-                        f"- [M2] 틀린 문제"
-                    )
-                    st.stop()
-
-                output_dir = "generated_pdfs"
-                os.makedirs(output_dir, exist_ok=True)
-
-                temp_files = []
-                skipped_details = {"만점": [], "M1/M2 하나 미제출": [], "미제출": []}
-                progress_bar = st.progress(0)
-
-                def parse_module_data(x):
-                    if pd.isna(x):
-                        return None
-
-                    s = str(x).strip()
-
-                    if s == "":
-                        return None
-
-                    if s.upper() in ["X", "Х", "-", "없음", "NONE", "NAN"]:
-                        return []
-
-                    s = (
-                        s.replace("，", ",")
-                         .replace(";", ",")
-                         .replace(" ", "")
-                    )
-
-                    nums = [_norm_qnum(t) for t in s.split(",") if t.strip()]
-                    return nums if nums else []
-
-                for idx, row in df.iterrows():
-                    name = str(row["이름"]).strip()
-
-                    if not name or name.lower() == "nan":
-                        progress_bar.progress((idx + 1) / len(df))
-                        continue
-
-                    m1_data = parse_module_data(row["Module1"])
-                    m2_data = parse_module_data(row["Module2"])
-
-                    skip_reason = None
-
-                    if m1_data is None and m2_data is None:
-                        skip_reason = "미제출"
-                    elif m1_data is None or m2_data is None:
-                        skip_reason = "M1/M2 하나 미제출"
-                    elif len(m1_data) == 0 and len(m2_data) == 0:
-                        skip_reason = "만점"
-
-                    if skip_reason:
-                        skipped_details[skip_reason].append(name)
-                        progress_bar.progress((idx + 1) / len(df))
-                        continue
-
-                    m1_list = []
-                    m2_list = []
-
-                    if m1_data:
-                        for n in m1_data:
-                            if n in m1_imgs:
-                                m1_list.append((n, m1_imgs[n]))
-
-                    if m2_data:
-                        for n in m2_data:
-                            if n in m2_imgs:
-                                m2_list.append((n, m2_imgs[n]))
-
-                    # 이 학생의 문항별 '학생 답' 맵 (Wrong Answers 시트 기반)
-                    m1_ans = {n: ans_lookup.get((name, "M1", n), "") for n in (m1_data or [])}
-                    m2_ans = {n: ans_lookup.get((name, "M2", n), "") for n in (m2_data or [])}
-
-                    pdf_path = create_student_pdf(
-                        name, m1_list, m2_list, doc_title, output_dir,
-                        m1_ans=m1_ans, m2_ans=m2_ans
-                    )
-
-                    if pdf_path:
-                        temp_files.append((name, pdf_path))
-
-                    progress_bar.progress((idx + 1) / len(df))
-
-                st.session_state.generated_files = temp_files
-                st.session_state.skipped_details = skipped_details
-
-                if temp_files:
-                    zip_buf = io.BytesIO()
-                    with zipfile.ZipFile(zip_buf, "w") as zipf:
-                        for name, path in temp_files:
-                            zipf.write(path, os.path.basename(path))
-
-                    zip_buf.seek(0)
-                    st.session_state.zip_buffer = zip_buf
-
-                    st.success(f"✅ 총 {len(temp_files)}명의 오답노트 생성 완료!")
-                else:
-                    st.warning("생성된 파일이 없습니다.")
-
-            except Exception as e:
-                st.error(f"오류 발생: {e}")
-
-    if st.session_state.generated_files or st.session_state.skipped_details:
-        if st.session_state.skipped_details:
-            total_skipped = sum(len(v) for v in st.session_state.skipped_details.values())
-
-            if total_skipped > 0:
-                with st.expander(f"📋 생성 제외 명단 (총 {total_skipped}명) - 클릭하여 보기", expanded=True):
-                    c1, c2, c3 = st.columns(3)
-
-                    with c1:
-                        st.markdown("**🏆 만점 (Perfect)**")
-                        if st.session_state.skipped_details["만점"]:
-                            for n in st.session_state.skipped_details["만점"]:
-                                st.text(f"- {n}")
-                        else:
-                            st.caption("없음")
-
-                    with c2:
-                        st.markdown("**⚠️ 하나 미제출**")
-                        if st.session_state.skipped_details["M1/M2 하나 미제출"]:
-                            for n in st.session_state.skipped_details["M1/M2 하나 미제출"]:
-                                st.text(f"- {n}")
-                        else:
-                            st.caption("없음")
-
-                    with c3:
-                        st.markdown("**❌ 미제출**")
-                        if st.session_state.skipped_details["미제출"]:
-                            for n in st.session_state.skipped_details["미제출"]:
-                                st.text(f"- {n}")
-                        else:
-                            st.caption("없음")
-
-        st.markdown("---")
-        st.header("💾 다운로드")
-
-        if st.session_state.zip_buffer:
-            st.download_button(
-                "📦 전체 오답노트 ZIP 다운로드",
-                st.session_state.zip_buffer,
-                file_name=f"오답노트_{datetime.now().strftime('%Y%m%d_%H%M')}.zip",
-                mime="application/zip",
-                key="t1_down_all"
-            )
-
-        st.subheader("👁️ 개별 PDF 다운로드")
-
-        student_names = [name for name, _ in st.session_state.generated_files]
-
-        if student_names:
-            selected_student = st.selectbox("학생을 선택하세요", student_names, key="t1_select")
-
-            if selected_student:
-                file_map = {name: path for name, path in st.session_state.generated_files}
-                target_path = file_map[selected_student]
-
-                if os.path.exists(target_path):
-                    with open(target_path, "rb") as f:
-                        st.download_button(
-                            f"📄 '{selected_student}' PDF 다운로드",
-                            f,
-                            file_name=f"{selected_student}_{doc_title}.pdf",
-                            key="t1_down_indiv"
-                        )
+tab2, tab_merged = st.tabs(["1. ✂️ 문제캡처 ZIP생성기", "2. 📝 오답노트 + 📈 성적표"])
 
 # ---------------------------------------------------------
 # [Tab 2] PDF 문제 자르기 (✅ 원본 그대로)
@@ -917,23 +684,40 @@ with tab2:
                     st.error(f"오류 발생: {e}")
 
 # ---------------------------------------------------------
-# [Tab 4] 개인 성적표(단원/난이도)  ✅ Tab3는 건드리지 않고 Tab4만 추가
+# [Tab 2+3 병합] 오답노트 + 개인 성적표(단원/난이도)
+#   - ETA 엑셀 하나로 오답노트와 성적표를 함께 만든다.
+#   - 문제 이미지 ZIP이 있으면 오답노트, Mock데이터가 있으면 성적표를 만든다. (둘 다 올리면 둘 다)
 # ---------------------------------------------------------
-with tab4:
-    st.header("3. 📈 개인 성적표(단원/난이도)")
-    st.info("Tab3 성적표 + (Mock데이터.xlsx의 '단원', '난이도' 컬럼) → 문항표에 난이도/단원 추가 + 하단 Topic 막대그래프 + Difficulty Accuracy")
+with tab_merged:
+    st.header("2. 📝 오답노트 + 📈 개인 성적표")
+    st.info("ETA 엑셀 하나로 오답노트(PDF)와 개인 성적표(PDF·PNG)를 한 번에 만듭니다. "
+            "문제 이미지 ZIP을 올리면 오답노트를, Mock데이터를 올리면 성적표를 만듭니다.")
 
-    # ---- 업로드/UI (Tab3와 키 충돌 방지: t4_ prefix) ----
-    eta_file4  = st.file_uploader("ETA 결과 파일 업로드 (ETA.xlsx)", type=["xlsx"], key="t4_eta")
-    mock_file4 = st.file_uploader("Mock 정답/메타 파일 업로드 (Mock데이터.xlsx: 정답+단원+난이도)", type=["xlsx"], key="t4_mock")
+    for _k, _v in {"m_notes": [], "m_skipped_notes": {}, "m_reports": [], "m_images": [],
+                   "m_skipped_reports": [], "m_zips": {}, "m_stamp": "", "m_doc_title": ""}.items():
+        if _k not in st.session_state:
+            st.session_state[_k] = _v
 
-    c1, c2 = st.columns([1, 1])
-    with c1:
-        report_title4 = st.text_input("리포트 제목", value="SAT Math Report", key="t4_title")
-    with c2:
-        generated_date4 = st.date_input("Generated 날짜", value=datetime.now().date(), key="t4_gen_date")
+    with st.expander("📊 예시 엑셀 양식 (Student Analysis 시트)"):
+        st.dataframe(example_input_df(), width="stretch")
+        st.download_button("📥 예시 엑셀파일 다운로드 (.xlsx)", get_example_excel(),
+                           file_name="Mock결과_양식.xlsx", key="m_example")
 
-    st.caption("부제목은 QuizResults의 '검색 키워드'가 학생별로 자동으로 들어갑니다. (Tab3과 동일)")
+    st.subheader("📄 제목")
+    doc_title = st.text_input(
+        "오답노트 문서 제목 (예: 26 여름 MATH [3]5일완성반 MOCK1, 26 6월대비 문풀반 MATH Mock1)",
+        value="26 여름 MATH [3]5일완성반 MOCK1", key="m_doc_title_input")
+    mc1, mc2 = st.columns([1, 1])
+    with mc1:
+        report_title4 = st.text_input("성적표 리포트 제목", value="SAT Math Report", key="m_title")
+    with mc2:
+        generated_date4 = st.date_input("Generated 날짜", value=datetime.now().date(), key="m_gen_date")
+    st.caption("성적표 부제목은 QuizResults의 '검색 키워드'가 학생별로 자동으로 들어갑니다.")
+
+    st.subheader("📦 파일 업로드")
+    eta_file_m = st.file_uploader("① ETA 결과 파일 (ETA.xlsx) — 필수", type=["xlsx"], key="m_eta")
+    img_zip_m = st.file_uploader("② 문제 이미지 ZIP (m1, m2 폴더) — 오답노트용", type="zip", key="m_zip")
+    mock_file_m = st.file_uploader("③ Mock 정답/메타 파일 (Mock데이터.xlsx: 정답+단원+난이도) — 성적표용", type=["xlsx"], key="m_mock")
 
     # ====== 상수 (Tab3과 동일) ======
     STUDENT_SHEET = "Student Analysis"
@@ -991,7 +775,7 @@ with tab4:
         if missing:
             st.error(f"⚠️ {label} 컬럼 누락: {missing}")
             st.write(f"현재 {label} 컬럼:", list(df.columns))
-            st.stop()
+            raise ValueError(f"{label} 시트의 컬럼이 맞지 않습니다: {missing}")
 
     def build_wrong_rate_dict_fixed_ranges4(eta_xl, sheet_name):
         df = pd.read_excel(eta_xl, sheet_name=sheet_name, header=None)
@@ -1021,7 +805,7 @@ with tab4:
         if not need.issubset(set(df.columns)):
             st.error(f"⚠️ Mock데이터.xlsx에 다음 컬럼이 필요합니다: {sorted(list(need))}")
             st.write("현재 컬럼:", list(df.columns))
-            st.stop()
+            raise ValueError(f"Mock데이터.xlsx에 필요한 컬럼이 없습니다: {sorted(list(need))}")
 
         def norm_mod(v):
             s = str(v).strip().upper()
@@ -1765,283 +1549,332 @@ with tab4:
         pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
         return pix.tobytes("png")
 
-    # ====== 실행 버튼 ======
-    if st.button("🚀 개인 성적표(단원/난이도) 생성", type="primary", key="t4_btn"):
-        if not eta_file4 or not mock_file4:
-            st.warning("⚠️ ETA.xlsx와 Mock데이터.xlsx를 모두 업로드해주세요.")
-            st.stop()
 
-        if not font_ready:
-            st.error("⚠️ 한글 PDF 생성을 위해 fonts 폴더에 NanumGothic.ttf / NanumGothicBold.ttf가 필요합니다.")
-            st.stop()
+    # ====== 오답노트 만들기 (기존 Tab 오답노트 로직 그대로) ======
+    def build_wrong_notes_m(img_zip, excel_bytes, doc_title, progress_bar):
+        m1_imgs, m2_imgs = extract_zip_to_dict(img_zip)
 
-        try:
-            eta_xl = pd.ExcelFile(eta_file4)
+        # ETA 엑셀에 'Student Analysis' 시트가 있으면 그 시트를, 없으면 첫 시트를 읽는다
+        xl = pd.ExcelFile(io.BytesIO(excel_bytes))
+        sheet = STUDENT_SHEET if STUDENT_SHEET in xl.sheet_names else 0
+        raw = pd.read_excel(xl, sheet_name=sheet, header=1)
+        df = normalize_columns(raw)
 
-            # ---- Student Analysis ----
-            if STUDENT_SHEET not in eta_xl.sheet_names:
-                st.error(f"⚠️ ETA.xlsx에 '{STUDENT_SHEET}' 시트가 없습니다.")
-                st.stop()
+        # 'Wrong Answers' 시트가 있으면 학생 답 lookup 생성 (없으면 빈 dict → 캡션 생략)
+        ans_lookup = load_wrong_answers(excel_bytes)
 
-            raw_sa = pd.read_excel(eta_xl, sheet_name=STUDENT_SHEET, header=None)
-            if raw_sa.shape[0] <= SA_HEADER_ROW_IDX:
-                st.error("⚠️ Student Analysis에서 2행(헤더)을 찾을 수 없습니다.")
-                st.stop()
-
-            sa_header = raw_sa.iloc[SA_HEADER_ROW_IDX].astype(str).tolist()
-            student_df = raw_sa.iloc[SA_HEADER_ROW_IDX + 1:].copy()
-            student_df.columns = sa_header
-            student_df = student_df.dropna(axis=1, how="all").dropna(axis=0, how="all")
-
-            assert_columns4(student_df, [SA_NAME_COL, SA_M1_SCORE_COL, SA_M2_SCORE_COL], STUDENT_SHEET)
-
-            students = [_clean4(x) for x in student_df[SA_NAME_COL].dropna().tolist()]
-            students = [s for s in students if s != ""]
-            if not students:
-                st.error("학생 목록이 비어있습니다.")
-                st.stop()
-
-            # ---- QuizResults ----
-            if QUIZ_SHEET not in eta_xl.sheet_names:
-                st.error(f"⚠️ ETA.xlsx에 '{QUIZ_SHEET}' 시트가 없습니다.")
-                st.stop()
-
-            quiz_df = pd.read_excel(eta_xl, sheet_name=QUIZ_SHEET, header=QZ_HEADER_ROW_IDX)
-            quiz_df.columns = [str(c).strip() for c in quiz_df.columns]
-            quiz_df = quiz_df.dropna(axis=1, how="all").dropna(axis=0, how="all")
-
-            assert_columns4(
-                quiz_df,
-                [QZ_KEYWORD_COL, QZ_MODULE_COL, QZ_NAME_COL, QZ_DT_COL, QZ_TIME_COL, QZ_SCORE_COL, QZ_WRONG_COL],
-                QUIZ_SHEET
+        required = {"이름", "Module1", "Module2"}
+        missing = required - set(df.columns)
+        if missing:
+            raise ValueError(
+                f"오답노트: 필수 컬럼 누락 {missing}\n\n현재 인식된 컬럼: {list(df.columns)}\n\n"
+                f"엑셀 헤더는 '학생 이름', '[M1] 틀린 문제', '[M2] 틀린 문제' 여야 합니다."
             )
 
-            quiz_map = {}
-            for _, r in quiz_df.iterrows():
-                nm = _clean4(r.get(QZ_NAME_COL, ""))
-                md = _clean4(r.get(QZ_MODULE_COL, "")).upper()
-                if nm == "":
-                    continue
+        output_dir = "generated_pdfs"
+        os.makedirs(output_dir, exist_ok=True)
+        temp_files = []
+        skipped_details = {"만점": [], "M1/M2 하나 미제출": [], "미제출": []}
 
-                if md in ["M1", "MODULE1", "1"]:
-                    mod = 1
-                elif md in ["M2", "MODULE2", "2"]:
-                    mod = 2
-                else:
-                    continue
+        def parse_module_data(x):
+            if pd.isna(x):
+                return None
+            s = str(x).strip()
+            if s == "":
+                return None
+            if s.upper() in ["X", "Х", "-", "없음", "NONE", "NAN"]:
+                return []
+            s = s.replace("，", ",").replace(";", ",").replace(" ", "")
+            nums = [_norm_qnum(t) for t in s.split(",") if t.strip()]
+            return nums if nums else []
 
-                quiz_map.setdefault(nm, {})[mod] = {
-                    "dt": _clean4(r.get(QZ_DT_COL, "")) or "-",
-                    "time": _clean4(r.get(QZ_TIME_COL, "")) or "-",
-                    "score": score_to_slash224(r.get(QZ_SCORE_COL, "")),
-                    "wrong_set": parse_wrong_list4(r.get(QZ_WRONG_COL, "")),
-                    "keyword": _clean4(r.get(QZ_KEYWORD_COL, "")) or "",
-                }
+        total = max(len(df), 1)
+        for n_done, (idx, row) in enumerate(df.iterrows(), start=1):
+            name = str(row["이름"]).strip()
+            if not name or name.lower() == "nan":
+                progress_bar.progress(n_done / total, text="오답노트 만드는 중…")
+                continue
 
-            # ---- 정답률(Accuracy/Error Analysis) ----
-            target_sheet = None
-            if "Accuracy Analysis" in eta_xl.sheet_names:
-                target_sheet = "Accuracy Analysis"
-            elif "Error Analysis" in eta_xl.sheet_names:
-                target_sheet = "Error Analysis"
+            m1_data = parse_module_data(row["Module1"])
+            m2_data = parse_module_data(row["Module2"])
 
-            if target_sheet:
-                wr1, wr2 = build_wrong_rate_dict_fixed_ranges4(eta_xl, target_sheet)
+            skip_reason = None
+            if m1_data is None and m2_data is None:
+                skip_reason = "미제출"
+            elif m1_data is None or m2_data is None:
+                skip_reason = "M1/M2 하나 미제출"
+            elif len(m1_data) == 0 and len(m2_data) == 0:
+                skip_reason = "만점"
+
+            if skip_reason:
+                skipped_details[skip_reason].append(name)
+                progress_bar.progress(n_done / total, text="오답노트 만드는 중…")
+                continue
+
+            m1_list = [(n, m1_imgs[n]) for n in (m1_data or []) if n in m1_imgs]
+            m2_list = [(n, m2_imgs[n]) for n in (m2_data or []) if n in m2_imgs]
+
+            # 이 학생의 문항별 '학생 답' 맵 (Wrong Answers 시트 기반)
+            m1_ans = {n: ans_lookup.get((name, "M1", n), "") for n in (m1_data or [])}
+            m2_ans = {n: ans_lookup.get((name, "M2", n), "") for n in (m2_data or [])}
+
+            pdf_path = create_student_pdf(name, m1_list, m2_list, doc_title, output_dir,
+                                          m1_ans=m1_ans, m2_ans=m2_ans)
+            if pdf_path:
+                temp_files.append((name, pdf_path))
+            progress_bar.progress(n_done / total, text="오답노트 만드는 중…")
+
+        return temp_files, skipped_details
+
+    # ====== 성적표 만들기 (기존 Tab 성적표 로직 그대로) ======
+    def build_reports_m(eta_bytes, mock_file, report_title, gen_date, progress_bar):
+        eta_xl = pd.ExcelFile(io.BytesIO(eta_bytes))
+
+        if STUDENT_SHEET not in eta_xl.sheet_names:
+            raise ValueError(f"성적표: ETA.xlsx에 '{STUDENT_SHEET}' 시트가 없습니다.")
+        raw_sa = pd.read_excel(eta_xl, sheet_name=STUDENT_SHEET, header=None)
+        if raw_sa.shape[0] <= SA_HEADER_ROW_IDX:
+            raise ValueError("성적표: Student Analysis에서 2행(헤더)을 찾을 수 없습니다.")
+
+        sa_header = raw_sa.iloc[SA_HEADER_ROW_IDX].astype(str).tolist()
+        student_df = raw_sa.iloc[SA_HEADER_ROW_IDX + 1:].copy()
+        student_df.columns = sa_header
+        student_df = student_df.dropna(axis=1, how="all").dropna(axis=0, how="all")
+        assert_columns4(student_df, [SA_NAME_COL, SA_M1_SCORE_COL, SA_M2_SCORE_COL], STUDENT_SHEET)
+
+        students = [_clean4(x) for x in student_df[SA_NAME_COL].dropna().tolist()]
+        students = [s for s in students if s != ""]
+        if not students:
+            raise ValueError("성적표: 학생 목록이 비어있습니다.")
+
+        if QUIZ_SHEET not in eta_xl.sheet_names:
+            raise ValueError(f"성적표: ETA.xlsx에 '{QUIZ_SHEET}' 시트가 없습니다.")
+        quiz_df = pd.read_excel(eta_xl, sheet_name=QUIZ_SHEET, header=QZ_HEADER_ROW_IDX)
+        quiz_df.columns = [str(c).strip() for c in quiz_df.columns]
+        quiz_df = quiz_df.dropna(axis=1, how="all").dropna(axis=0, how="all")
+        assert_columns4(
+            quiz_df,
+            [QZ_KEYWORD_COL, QZ_MODULE_COL, QZ_NAME_COL, QZ_DT_COL, QZ_TIME_COL, QZ_SCORE_COL, QZ_WRONG_COL],
+            QUIZ_SHEET
+        )
+
+        quiz_map = {}
+        for _, r in quiz_df.iterrows():
+            nm = _clean4(r.get(QZ_NAME_COL, ""))
+            md = _clean4(r.get(QZ_MODULE_COL, "")).upper()
+            if nm == "":
+                continue
+            if md in ["M1", "MODULE1", "1"]:
+                mod = 1
+            elif md in ["M2", "MODULE2", "2"]:
+                mod = 2
             else:
-                wr1, wr2 = {}, {}
+                continue
+            quiz_map.setdefault(nm, {})[mod] = {
+                "dt": _clean4(r.get(QZ_DT_COL, "")) or "-",
+                "time": _clean4(r.get(QZ_TIME_COL, "")) or "-",
+                "score": score_to_slash224(r.get(QZ_SCORE_COL, "")),
+                "wrong_set": parse_wrong_list4(r.get(QZ_WRONG_COL, "")),
+                "keyword": _clean4(r.get(QZ_KEYWORD_COL, "")) or "",
+            }
 
-            # ---- Mock Answers + Topic/Difficulty ----
-            ans1, ans2, topic1, topic2, diff1, diff2 = read_mock_answers_with_meta(mock_file4)
+        target_sheet = None
+        if "Accuracy Analysis" in eta_xl.sheet_names:
+            target_sheet = "Accuracy Analysis"
+        elif "Error Analysis" in eta_xl.sheet_names:
+            target_sheet = "Error Analysis"
+        if target_sheet:
+            wr1, wr2 = build_wrong_rate_dict_fixed_ranges4(eta_xl, target_sheet)
+        else:
+            wr1, wr2 = {}, {}
 
-            # ---- 생성 ----
-            output_dir = "generated_reports_tab4"
-            os.makedirs(output_dir, exist_ok=True)
+        ans1, ans2, topic1, topic2, diff1, diff2 = read_mock_answers_with_meta(mock_file)
 
-            made_files = []
-            made_images = []
-            skipped = []
-            prog = st.progress(0)
+        output_dir = "generated_reports_tab4"
+        os.makedirs(output_dir, exist_ok=True)
+        date_str = gen_date.strftime('%Y%m%d')
+        made_files, made_images, skipped = [], [], []
+        common_subtitle = "-"
 
-            common_subtitle = "-"
-
-            for i, stu in enumerate(students):
-                q = quiz_map.get(stu, {})
-                m1 = q.get(1, {})
-                m2 = q.get(2, {})
-
-                m1_score_txt = _clean4(m1.get("score", ""))
-                m2_score_txt = _clean4(m2.get("score", ""))
-
-                if m1_score_txt == "" or m2_score_txt == "":
-                    skipped.append(stu)
-                    prog.progress((i+1)/len(students))
-                    continue
-
-                subtitle_kw = _clean4(m1.get("keyword", "")) or _clean4(m2.get("keyword", "")) or "-"
-                if subtitle_kw != "-" and common_subtitle == "-":
-                    common_subtitle = subtitle_kw
-
-                m1_meta = {"score": m1_score_txt, "dt": m1.get("dt", "-"), "time": m1.get("time", "-")}
-                m2_meta = {"score": m2_score_txt, "dt": m2.get("dt", "-"), "time": m2.get("time", "-")}
-
-                wrong1 = set(m1.get("wrong_set", set()))
-                wrong2 = set(m2.get("wrong_set", set()))
-
-                pdf_path = os.path.join(output_dir, f"{stu}_{generated_date4.strftime('%Y%m%d')}.pdf")
-
-                create_report_pdf_reportlab_tab4(
-                    output_path=pdf_path,
-                    title=report_title4,
-                    subtitle=subtitle_kw,
-                    gen_date_str=generated_date4.strftime("%Y-%m-%d"),
-                    student_name=stu,
-                    m1_meta=m1_meta,
-                    m2_meta=m2_meta,
-                    ans_m1=ans1,
-                    ans_m2=ans2,
-                    wr_m1=wr1,
-                    wr_m2=wr2,
-                    wrong_m1=wrong1,
-                    wrong_m2=wrong2,
-                    topic_m1=topic1,
-                    topic_m2=topic2,
-                    diff_m1=diff1,
-                    diff_m2=diff2,
-                    footer_left_text=FOOTER_LEFT_TEXT,
-                )
-
-                made_files.append((stu, pdf_path))
-
-                # PNG
-                try:
-                    png_bytes = render_pdf_first_page_to_png_bytes4(pdf_path, zoom=2.0)
-                    png_path = os.path.join(output_dir, f"{stu}_{generated_date4.strftime('%Y%m%d')}.png")
-                    with open(png_path, "wb") as f:
-                        f.write(png_bytes)
-                    made_images.append((stu, png_path))
-                except:
-                    pass
-
-                prog.progress((i+1)/len(students))
-
-            # 템플릿 1개 (Report)
-            template_pdf = os.path.join(output_dir, f"Report_{generated_date4.strftime('%Y%m%d')}.pdf")
+        def one_report(stu, subtitle, m1_meta, m2_meta, wrong1, wrong2):
+            pdf_path = os.path.join(output_dir, f"{stu}_{date_str}.pdf")
             create_report_pdf_reportlab_tab4(
-                output_path=template_pdf,
-                title=report_title4,
-                subtitle=common_subtitle,
-                gen_date_str=generated_date4.strftime("%Y-%m-%d"),
-                student_name="-",
-                m1_meta={"score": "-", "dt": "-", "time": "-"},
-                m2_meta={"score": "-", "dt": "-", "time": "-"},
-                ans_m1=ans1,
-                ans_m2=ans2,
-                wr_m1=wr1,
-                wr_m2=wr2,
-                wrong_m1=set(),
-                wrong_m2=set(),
-                topic_m1=topic1,
-                topic_m2=topic2,
-                diff_m1=diff1,
-                diff_m2=diff2,
+                output_path=pdf_path, title=report_title, subtitle=subtitle,
+                gen_date_str=gen_date.strftime("%Y-%m-%d"), student_name=stu if stu != "Report" else "-",
+                m1_meta=m1_meta, m2_meta=m2_meta,
+                ans_m1=ans1, ans_m2=ans2, wr_m1=wr1, wr_m2=wr2,
+                wrong_m1=wrong1, wrong_m2=wrong2,
+                topic_m1=topic1, topic_m2=topic2, diff_m1=diff1, diff_m2=diff2,
                 footer_left_text=FOOTER_LEFT_TEXT,
             )
-            made_files.append(("Report", template_pdf))
-
+            made_files.append((stu, pdf_path))
             try:
-                png_bytes = render_pdf_first_page_to_png_bytes4(template_pdf, zoom=2.0)
-                template_png = os.path.join(output_dir, f"Report_{generated_date4.strftime('%Y%m%d')}.png")
-                with open(template_png, "wb") as f:
-                    f.write(png_bytes)
-                made_images.append(("Report", template_png))
-            except:
+                png_path = os.path.join(output_dir, f"{stu}_{date_str}.png")
+                with open(png_path, "wb") as f:
+                    f.write(render_pdf_first_page_to_png_bytes4(pdf_path, zoom=2.0))
+                made_images.append((stu, png_path))
+            except Exception:
                 pass
 
-            if not made_files:
-                st.warning("생성된 PDF가 없습니다. (QuizResults 점수 blank로 모두 제외되었을 수 있어요)")
-                if skipped:
-                    with st.expander(f"제외된 학생 ({len(skipped)}명) - 점수 blank"):
-                        for s in skipped:
-                            st.write(f"- {s}")
-                st.stop()
+        for i, stu in enumerate(students):
+            q = quiz_map.get(stu, {})
+            m1 = q.get(1, {})
+            m2 = q.get(2, {})
+            m1_score_txt = _clean4(m1.get("score", ""))
+            m2_score_txt = _clean4(m2.get("score", ""))
+            if m1_score_txt == "" or m2_score_txt == "":
+                skipped.append(stu)
+                progress_bar.progress((i + 1) / len(students), text="성적표 만드는 중…")
+                continue
 
-            # ZIPs
-            pdf_zip_buf = io.BytesIO()
-            with zipfile.ZipFile(pdf_zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
-                for _, path in made_files:
-                    if os.path.exists(path):
-                        z.write(path, arcname=os.path.basename(path))
-            pdf_zip_buf.seek(0)
-
-            img_zip_buf = io.BytesIO()
-            with zipfile.ZipFile(img_zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
-                for _, path in made_images:
-                    if os.path.exists(path):
-                        z.write(path, arcname=os.path.basename(path))
-            img_zip_buf.seek(0)
-
-            # 개별 다운로드용으로 결과를 세션에 보관 (다운로드 클릭 후에도 목록 유지)
-            st.session_state["t4_made_images"] = made_images
-            st.session_state["t4_made_files"] = made_files
-            st.session_state["t4_date_str"] = generated_date4.strftime('%Y%m%d')
-
-            st.success(f"✅ 생성 완료(Tab4): PDF {len(made_files)}개 / 이미지 {len(made_images)}개 (제외: {len(skipped)}명)")
-            if skipped:
-                with st.expander(f"제외된 학생 ({len(skipped)}명) - 점수 blank"):
-                    for s in skipped:
-                        st.write(f"- {s}")
-
-            st.download_button(
-                "📦 개인 성적표(Tab4) PDF ZIP 다운로드",
-                data=pdf_zip_buf,
-                file_name=f"개인성적표_TAB4_PDF_{generated_date4.strftime('%Y%m%d')}.zip",
-                mime="application/zip",
-                key="t4_download_pdf_zip"
+            subtitle_kw = _clean4(m1.get("keyword", "")) or _clean4(m2.get("keyword", "")) or "-"
+            if subtitle_kw != "-" and common_subtitle == "-":
+                common_subtitle = subtitle_kw
+            one_report(
+                stu, subtitle_kw,
+                {"score": m1_score_txt, "dt": m1.get("dt", "-"), "time": m1.get("time", "-")},
+                {"score": m2_score_txt, "dt": m2.get("dt", "-"), "time": m2.get("time", "-")},
+                set(m1.get("wrong_set", set())), set(m2.get("wrong_set", set())),
             )
+            progress_bar.progress((i + 1) / len(students), text="성적표 만드는 중…")
 
-            st.download_button(
-                "🖼️ 개인 성적표(Tab4) 이미지(PNG) ZIP 다운로드",
-                data=img_zip_buf,
-                file_name=f"개인성적표_TAB4_PNG_{generated_date4.strftime('%Y%m%d')}.zip",
-                mime="application/zip",
-                key="t4_download_png_zip"
-            )
+        # 템플릿 1개 (Report) — 기존과 동일
+        one_report("Report", common_subtitle,
+                   {"score": "-", "dt": "-", "time": "-"}, {"score": "-", "dt": "-", "time": "-"}, set(), set())
+        return made_files, made_images, skipped
 
-        except ModuleNotFoundError as e:
-            st.error("❌ reportlab이 설치되어 있지 않습니다. (requirements.txt에 reportlab 추가 필요)")
-            st.exception(e)
-        except Exception as e:
-            st.error(f"오류 발생: {e}")
-            st.exception(e)
+    def zip_paths_m(paths):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            for p in paths:
+                if os.path.exists(p):
+                    z.write(p, arcname=os.path.basename(p))
+        return buf.getvalue()
 
-    # ---------------------------------------------------------
-    # 👁️ 개별 성적표(PNG) 다운로드  (전체 ZIP은 위에 그대로 유지)
-    # ---------------------------------------------------------
-    t4_images = st.session_state.get("t4_made_images", [])
+    # ====== 실행 버튼 ======
+    if st.button("🚀 오답노트 + 성적표 생성", type="primary", key="m_btn"):
+        if not eta_file_m:
+            st.warning("⚠️ ETA 결과 파일(ETA.xlsx)을 올려주세요.")
+        elif not img_zip_m and not mock_file_m:
+            st.warning("⚠️ 문제 이미지 ZIP(오답노트용) 또는 Mock데이터(성적표용) 중 하나는 올려주세요.")
+        elif not font_ready:
+            st.error("⚠️ 한글 PDF 생성을 위해 fonts 폴더에 NanumGothic.ttf / NanumGothicBold.ttf가 필요합니다.")
+        else:
+            eta_bytes = eta_file_m.getvalue()
+            stamp = datetime.now().strftime('%Y%m%d_%H%M')
+            notes, skipped_notes, reports, images, skipped_reports = [], {}, [], [], []
+            errors = []
+            bar = st.progress(0.0, text="준비 중…")
 
-    if t4_images:
+            if img_zip_m:
+                try:
+                    notes, skipped_notes = build_wrong_notes_m(img_zip_m, eta_bytes, doc_title, bar)
+                except Exception as e:
+                    errors.append(f"오답노트 생성 실패: {e}")
+            if mock_file_m:
+                try:
+                    reports, images, skipped_reports = build_reports_m(eta_bytes, mock_file_m, report_title4, generated_date4, bar)
+                except ModuleNotFoundError as e:
+                    errors.append(f"성적표 생성 실패: reportlab이 설치되어 있지 않습니다. (requirements.txt에 reportlab 추가 필요) {e}")
+                except Exception as e:
+                    errors.append(f"성적표 생성 실패: {e}")
+            bar.empty()
+
+            # 개별 ZIP 3개 (오답노트 / 성적표 PDF / 성적표 PNG)
+            zips = {}
+            if notes:
+                zips[f"오답노트_{stamp}.zip"] = zip_paths_m([p for _, p in notes])
+            if reports:
+                zips[f"개인성적표_PDF_{stamp}.zip"] = zip_paths_m([p for _, p in reports])
+            if images:
+                zips[f"개인성적표_PNG_{stamp}.zip"] = zip_paths_m([p for _, p in images])
+
+            st.session_state.m_notes = notes
+            st.session_state.m_skipped_notes = skipped_notes
+            st.session_state.m_reports = reports
+            st.session_state.m_images = images
+            st.session_state.m_skipped_reports = skipped_reports
+            st.session_state.m_zips = zips
+            st.session_state.m_stamp = stamp
+            st.session_state.m_doc_title = doc_title
+            st.session_state.m_errors = errors
+            st.session_state.m_made = {"notes": bool(img_zip_m), "reports": bool(mock_file_m)}
+
+    # ====== 결과 (다운로드를 눌러도 사라지지 않게 세션에 보관한 것을 보여준다) ======
+    if st.session_state.get("m_stamp"):
         st.markdown("---")
-        st.subheader("👁️ 개별 성적표(PNG) 다운로드")
+        for msg in st.session_state.get("m_errors", []):
+            st.error(msg)
 
-        t4_date_str = st.session_state.get("t4_date_str", "")
-        t4_names = [nm for nm, _ in t4_images]
+        made = st.session_state.get("m_made", {})
+        n_notes = len(st.session_state.m_notes)
+        n_reports = max(len(st.session_state.m_reports) - 1, 0)   # 'Report' 템플릿 1개 제외
+        parts = []
+        if made.get("notes"):
+            parts.append(f"오답노트 {n_notes}명")
+        if made.get("reports"):
+            parts.append(f"성적표 {n_reports}명 (+ Report 템플릿)")
+        if parts and (n_notes or n_reports):
+            st.success("✅ 생성 완료: " + " / ".join(parts))
 
-        selected_t4 = st.selectbox("학생을 선택하세요", t4_names, key="t4_select_student")
+        sk = st.session_state.m_skipped_notes or {}
+        sk_r = st.session_state.m_skipped_reports or []
+        if sum(len(v) for v in sk.values()) or sk_r:
+            with st.expander("📋 생성 제외 명단 - 클릭하여 보기", expanded=True):
+                c1, c2, c3, c4 = st.columns(4)
+                for col, (label, key) in zip((c1, c2, c3), (("🏆 만점 (오답노트 없음)", "만점"), ("⚠️ 하나 미제출", "M1/M2 하나 미제출"), ("❌ 미제출", "미제출"))):
+                    with col:
+                        st.markdown(f"**{label}**")
+                        names = sk.get(key, [])
+                        if names:
+                            for n in names:
+                                st.text(f"- {n}")
+                        else:
+                            st.caption("없음")
+                with c4:
+                    st.markdown("**📈 성적표 제외 (점수 blank)**")
+                    if sk_r:
+                        for n in sk_r:
+                            st.text(f"- {n}")
+                    else:
+                        st.caption("없음")
 
-        if selected_t4:
-            t4_map = {nm: p for nm, p in t4_images}
-            t4_path = t4_map.get(selected_t4)
+        zips = st.session_state.m_zips or {}
+        if zips:
+            st.header("💾 다운로드")
+            # 오답노트 / 성적표 PDF / 성적표 PNG 를 각각 따로 받는다
+            cols = st.columns(len(zips))
+            labels = {"오답노트": "📝 오답노트 ZIP", "개인성적표_PDF": "📄 성적표 PDF ZIP", "개인성적표_PNG": "🖼️ 성적표 PNG ZIP"}
+            for col, (fname, data) in zip(cols, zips.items()):
+                label = next((v for k, v in labels.items() if fname.startswith(k + "_")), fname)
+                with col:
+                    st.download_button(label, data, file_name=fname, mime="application/zip", key=f"m_down_{fname}")
 
-            if t4_path and os.path.exists(t4_path):
-                st.image(t4_path, caption=f"{selected_t4} 성적표 미리보기", width="stretch")
-
-                with open(t4_path, "rb") as f:
-                    st.download_button(
-                        f"🖼️ '{selected_t4}' 성적표 PNG 다운로드",
-                        data=f,
-                        file_name=f"{selected_t4}_{t4_date_str}.png",
-                        mime="image/png",
-                        key="t4_down_indiv_png"
-                    )
-            else:
-                st.warning("해당 학생의 PNG 파일을 찾을 수 없습니다. 다시 생성해 주세요.")
+        # 개별 학생: 오답노트 PDF / 성적표 PNG
+        note_map = {name: path for name, path in st.session_state.m_notes}
+        img_map = {name: path for name, path in st.session_state.m_images}
+        all_names = list(dict.fromkeys(list(note_map.keys()) + list(img_map.keys())))
+        if all_names:
+            st.subheader("👁️ 학생별 보기 / 개별 다운로드")
+            selected_m = st.selectbox("학생을 선택하세요", all_names, key="m_select")
+            if selected_m:
+                d1, d2 = st.columns(2)
+                with d1:
+                    p = note_map.get(selected_m)
+                    if p and os.path.exists(p):
+                        with open(p, "rb") as f:
+                            st.download_button(f"📄 '{selected_m}' 오답노트 PDF", f.read(),
+                                               file_name=os.path.basename(p), key="m_down_indiv_pdf")
+                    else:
+                        st.caption("오답노트 없음 (만점이거나 생성 제외)")
+                with d2:
+                    p = img_map.get(selected_m)
+                    if p and os.path.exists(p):
+                        with open(p, "rb") as f:
+                            st.download_button(f"🖼️ '{selected_m}' 성적표 PNG", f.read(),
+                                               file_name=os.path.basename(p), mime="image/png", key="m_down_indiv_png")
+                    else:
+                        st.caption("성적표 없음 (점수 blank로 제외)")
+                p = img_map.get(selected_m)
+                if p and os.path.exists(p):
+                    st.image(p, caption=f"{selected_m} 성적표 미리보기", width="stretch")
